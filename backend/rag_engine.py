@@ -4,11 +4,6 @@ Refactored to use LangGraph StateGraph + LLMOps integrations.
 """
 
 import os
-
-# Prevent Keras 3 / TensorFlow import error — we only use PyTorch
-os.environ["USE_TF"] = "0"
-os.environ["USE_TORCH"] = "1"
-
 import uuid
 import time
 import json
@@ -25,10 +20,9 @@ from langchain_core.output_parsers import StrOutputParser
 
 load_dotenv()
 
-# ─── Configuration ────────────────────────────────────────────────────────────
+# ─── ───────────────────────────────────────────────────────
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
-# Using lightweight embedding model for free-tier deployment (~30MB vs 100MB)
-EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-TinyRoBERTa-L6-v2")
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
 LLM_MODEL = os.getenv("LLM_MODEL", "llama-3.1-8b-instant")
 LLM_TEMPERATURE = float(os.getenv("LLM_TEMPERATURE", "0.1"))
 
@@ -36,7 +30,8 @@ CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "500"))
 CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "100"))
 TOP_K_FINAL = int(os.getenv("TOP_K_FINAL", "5"))
 
-# ─── Exported config dict (used by MLflow experiment tracking) ────────────────
+
+#  ────────────────
 RAG_CONFIG = {
     "embedding_model": EMBEDDING_MODEL,
     "llm_model": LLM_MODEL,
@@ -46,8 +41,7 @@ RAG_CONFIG = {
     "ensemble_weights": [0.5, 0.5],
 }
 
-# ─── Global Initializations ───────────────────────────────────────────────────
-# Lazy-load embeddings so the API can start quickly in cloud environments.
+
 embeddings_wrapper = None
 
 # Each session stores: filename, retriever, chunks, chat_history, etc.
@@ -59,13 +53,10 @@ llm = None
 generation_chain = None
 
 ANSWER_GENERATION_PROMPT = PromptTemplate.from_template(
-    "You are an expert analytical assistant. Read the provided context carefully.\n"
-    "Answer the user's question based on the information provided in the context. "
-    "If the question asks for a summary or general idea (e.g., 'what is this about?'), "
-    "synthesize a helpful answer from the provided chunks. "
-    "If the information needed to answer the question is truly completely missing and unrelated, "
-    "politely say 'I cannot find the answer in the provided document.'\n\n"
-    "Recent Chat Context:\n{history}\n\n"
+    "You are an expert analytical assistant. Read the provided context carefully. "
+    "Answer the user's question STRICTLY based on the information provided in the context. "
+    "If the information is completely missing, politely say 'I cannot find the answer in the provided document.'\n\n"
+    "Recent Chat Context and if content is present  use llm knowledge to show that in proper structure:\n{history}\n"
     "Document Context:\n{context}\n\n"
     "Question: {question}"
 )
@@ -82,48 +73,6 @@ def get_generation_chain():
     return generation_chain
 
 
-# =============================================================================
-# ENSEMBLE RETRIEVER (Reciprocal Rank Fusion)
-# Replaces langchain.retrievers.EnsembleRetriever which was removed in v1.2+
-# =============================================================================
-class SimpleEnsembleRetriever:
-    """
-    Combines BM25 (keyword) + FAISS (semantic) retriever results
-    using Reciprocal Rank Fusion (RRF).
-    """
-    def __init__(self, retrievers: list, weights: list[float], k: int = 5):
-        self.retrievers = retrievers
-        self.weights = weights
-        self.k = k
-
-    def invoke(self, query: str) -> list[Document]:
-        """Retrieve and fuse results from all retrievers."""
-        all_docs_per_retriever = []
-        for retriever in self.retrievers:
-            try:
-                docs = retriever.invoke(query)
-            except Exception:
-                docs = retriever.get_relevant_documents(query)
-            all_docs_per_retriever.append(docs)
-
-        # Reciprocal Rank Fusion
-        rrf_constant = 60
-        doc_scores: dict[str, float] = {}
-        doc_map: dict[str, Document] = {}
-
-        for retriever_idx, docs in enumerate(all_docs_per_retriever):
-            weight = self.weights[retriever_idx] if retriever_idx < len(self.weights) else 1.0
-            for rank, doc in enumerate(docs):
-                doc_key = doc.page_content[:200]  # Use content prefix as key
-                if doc_key not in doc_map:
-                    doc_map[doc_key] = doc
-                    doc_scores[doc_key] = 0.0
-                doc_scores[doc_key] += weight * (1.0 / (rank + rrf_constant))
-
-        # Sort by fused score and return top-k
-        sorted_keys = sorted(doc_scores.keys(), key=lambda k: doc_scores[k], reverse=True)
-        return [doc_map[k] for k in sorted_keys[:self.k]]
-
 
 # =============================================================================
 # 1. TEXT EXTRACTION (Yields LangChain Documents)
@@ -135,7 +84,7 @@ def extract_documents_from_pdf(pdf_bytes: bytes, filename: str) -> list[Document
     for page_num, page in enumerate(reader.pages):
         page_text = page.extract_text()
         if page_text and page_text.strip():
-            text = f"--- Page {page_num + 1} ---\n{page_text}"
+            text = f"--- Page {page_num + 1} ---\n{page_text}"# only proceed when text exists.
             docs.append(Document(page_content=text, metadata={"source": filename, "page": page_num + 1}))
     return docs
 
@@ -157,7 +106,7 @@ def chunk_documents(docs: list[Document]) -> list[Document]:
 # 3. BUILD SEARCH RETRIEVER (Ensemble Hybrid)
 # =============================================================================
 def build_retriever(chunks: list[Document]):
-    """Build FAISS + BM25 retrievers, then wrap in SimpleEnsembleRetriever."""
+    """Build FAISS + BM25 retrievers, then wrap in EnsembleRetriever."""
     global embeddings_wrapper
     if embeddings_wrapper is None:
         from langchain_huggingface import HuggingFaceEmbeddings
@@ -168,6 +117,20 @@ def build_retriever(chunks: list[Document]):
     # Import retriever/vectorstore implementations lazily to speed up API startup.
     from langchain_community.vectorstores import FAISS
     from langchain_community.retrievers import BM25Retriever
+    try:
+        from langchain.retrievers import EnsembleRetriever
+    except ImportError:
+        # Fallback for newer langchain versions
+        from langchain_core.retrievers import BaseRetriever
+        class EnsembleRetriever:
+            def __init__(self, retrievers, weights):
+                self.retrievers = retrievers
+                self.weights = weights
+            def invoke(self, query):
+                all_docs = []
+                for retriever in self.retrievers:
+                    all_docs.extend(retriever.invoke(query))
+                return all_docs
 
     bm25_retriever = BM25Retriever.from_documents(chunks)
     bm25_retriever.k = TOP_K_FINAL
@@ -175,10 +138,9 @@ def build_retriever(chunks: list[Document]):
     faiss_vectorstore = FAISS.from_documents(chunks, embeddings_wrapper)
     faiss_retriever = faiss_vectorstore.as_retriever(search_kwargs={"k": TOP_K_FINAL})
 
-    ensemble_retriever = SimpleEnsembleRetriever(
+    ensemble_retriever = EnsembleRetriever(
         retrievers=[bm25_retriever, faiss_retriever],
-        weights=[0.5, 0.5],
-        k=TOP_K_FINAL
+        weights=[0.5, 0.5]
     )
     return ensemble_retriever
 
@@ -221,10 +183,70 @@ def create_session(pdf_bytes: bytes, filename: str) -> dict:
 
 
 # =============================================================================
-# 5. ASK QUESTION — Linear LangChain Pipeline
+# 4B. QUERY EXPANSION (Pre-Retrieval Enhancement)
+# =============================================================================
+def expand_query(question: str) -> str:
+    """
+    Expand user query into 3 alternative phrasings.
+    Returns comma-separated expanded queries for debugging.
+    """
+    try:
+        chain = get_generation_chain()
+        expansion_prompt = f"""You are a query expansion expert. Given a user question, generate 3 alternative phrasings that capture different keywords and perspectives. Return ONLY the 3 queries, one per line, with no numbering or extra text.
+
+Original question: {question}
+
+3 alternative phrasings:"""
+        
+        expansions_text = chain.invoke({"history": "", "context": "", "question": expansion_prompt})
+        return expansions_text.strip()
+    except Exception as e:
+        print(f"Query expansion failed: {str(e)}")
+        return ""
+
+
+def retrieve_with_expansion(retriever, question: str) -> tuple:
+    """
+    Retrieve documents using both original and expanded queries.
+    Returns (merged_documents, expanded_queries_string).
+    """
+    # Original retrieval
+    docs = retriever.invoke(question)
+    
+    # Get expanded queries
+    expanded_text = expand_query(question)
+    
+    # Retrieve using expanded queries
+    if expanded_text:
+        expansion_queries = [q.strip() for q in expanded_text.split('\n') if q.strip()][:3]
+        for exp_q in expansion_queries:
+            if exp_q and len(exp_q) > 5:  # Only if meaningful
+                try:
+                    exp_docs = retriever.invoke(exp_q)
+                    docs.extend(exp_docs)
+                except:
+                    pass  # Silently skip failed expansions
+    else:
+        expansion_queries = []
+    
+    # Deduplicate by content
+    seen = set()
+    unique_docs = []
+    for doc in docs:
+        content_hash = hash(doc.page_content)
+        if content_hash not in seen:
+            seen.add(content_hash)
+            unique_docs.append(doc)
+    
+    expanded_str = " | ".join(expansion_queries) if expansion_queries else ""
+    return unique_docs, expanded_str
+
+
+# =============================================================================
+# 5. ASK QUESTION — Linear LangChain Pipeline (with Query Expansion)
 # =============================================================================
 def ask_question(session_id: str, question: str) -> dict:
-    """Run a simple linear retrieval and generation pipeline against the active session."""
+    """Run a retrieval and generation pipeline with query expansion."""
     if session_id not in sessions:
         raise ValueError(f"Session '{session_id}' not found. Please upload a PDF first.")
 
@@ -232,8 +254,8 @@ def ask_question(session_id: str, question: str) -> dict:
     retriever = session["retriever"]
     chat_history = session["chat_history"]
 
-    # 1. Retrieve
-    retrieved_docs = retriever.invoke(question)
+    # 1. Retrieve (with query expansion)
+    retrieved_docs, expanded_queries = retrieve_with_expansion(retriever, question)
     
     # 2. Format Context
     context = "\n\n---\n\n".join(
@@ -261,7 +283,7 @@ def ask_question(session_id: str, question: str) -> dict:
     history_entry = {
         "question": question,
         "answer": answer,
-        "expanded_query": "",
+        "expanded_query": expanded_queries,
         "chunks_used": len(retrieved_docs),
         "timestamp": time.time(),
         "graph_metadata": {},
@@ -282,10 +304,13 @@ def ask_question(session_id: str, question: str) -> dict:
     return {
         "answer": answer,
         "source_chunks": ui_chunks,
-        "expanded_query": "",
+        "expanded_query": expanded_queries,
         "session_id": session_id,
         "graph_metadata": {},
     }
+
+
+
 
 
 # =============================================================================
