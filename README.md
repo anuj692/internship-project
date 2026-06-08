@@ -1,331 +1,290 @@
-# PDF RAG Chatbot v2.0 🤖
+# PDF RAG Chatbot
 
-A production-ready full-stack application for interactive PDF Q&A using RAG (Retrieval-Augmented Generation) with LangChain, FastAPI, and React.
+A full-stack Retrieval-Augmented Generation (RAG) application that lets users upload PDF documents and ask natural-language questions answered from document content. The backend uses hybrid search (BM25 + FAISS) with LLM-powered query expansion and answer generation via Groq. The frontend is a React + Vite chat interface with session management.
+
+## Overview
+
+Users upload a PDF, the backend extracts and chunks the text, builds searchable indexes, and answers questions by retrieving relevant passages and generating grounded responses with an LLM. Each uploaded document gets its own session with independent chat history and source chunk visibility.
 
 ## Features
 
-✨ **Core Features**
-- Upload and process PDF documents
-- Ask questions about PDFs using AI
-- Hybrid retrieval (BM25 + semantic search via FAISS)
-- Real-time chat with conversation history
-- Multiple document support via sessions
-- Production-ready with health checks and rate limiting
+- PDF upload with automatic text extraction and chunking
+- Hybrid retrieval: BM25 keyword search + FAISS semantic search
+- LLM query expansion for improved recall
+- Context-grounded answers via Groq (Llama 3.1 8B Instant)
+- Multi-document sessions with per-session chat history
+- Source chunk transparency in the UI
+- Deployable split architecture (Netlify frontend + Render backend)
 
-🛡️ **Production Ready**
-- Comprehensive logging and error handling
-- Health check endpoints for monitoring
-- Rate limiting (5 req/min for uploads, 10 req/min for questions)
-- CORS security configuration
-- Docker support with frontend bundling
-- Input validation and sanitization
-- Graceful shutdown handling
+## Architecture
 
-⚡ **Performance**
-- Lazy loading of ML models for fast startup
-- Vite for optimized frontend bundles
-- Efficient PDF processing pipeline
-- Session-based caching
+```
+User
+  ↓
+React (Vite) — upload, chat, sessions
+  ↓
+FastAPI — REST API, CORS, session routing
+  ↓
+RAG Engine (rag_engine.py)
+  ├── PyPDF2          → text extraction
+  ├── RecursiveCharacterTextSplitter → chunking
+  ├── BM25 + FAISS    → hybrid retrieval
+  └── Groq LLM        → query expansion + answer generation
+  ↓
+In-memory sessions (RAM)
+```
 
-## Quick Start
+## Tech Stack
 
-### Prerequisites
+| Layer | Technologies |
+|-------|-------------|
+| Frontend | React 19, Vite 8, lucide-react |
+| Backend | FastAPI, Uvicorn / Gunicorn, Python 3.11 |
+| RAG | LangChain, PyPDF2, FAISS, BM25, sentence-transformers |
+| LLM | Groq API (Llama 3.1 8B Instant) |
+
+## Folder Structure
+
+```
+chatbot1.0/
+├── backend/
+│   ├── main.py              # FastAPI app and API routes
+│   ├── rag_engine.py        # RAG pipeline and session store
+│   ├── requirements.txt     # Python dependencies
+│   ├── runtime.txt          # Python version for Render
+│   ├── render.yaml          # Render deployment config
+│   ├── render_build.sh      # Build script (pip + frontend build)
+│   └── .env.example         # Backend environment template
+├── frontend/
+│   ├── src/
+│   │   ├── App.jsx          # Main UI (upload, chat, sessions)
+│   │   ├── App.css          # Application styles
+│   │   └── main.jsx         # React entry point
+│   ├── vite.config.js       # Vite configuration
+│   ├── package.json         # Frontend dependencies
+│   └── .env.example         # Frontend environment template
+├── Procfile                 # Gunicorn production start command
+├── netlify.toml             # Netlify frontend deployment
+├── PRODUCTION_DEPLOYMENT.md # Extended deployment notes
+└── README.md
+```
+
+## Prerequisites
+
 - Python 3.11+
 - Node.js 18+
-- Docker (optional)
+- Groq API key — get one at [console.groq.com](https://console.groq.com)
 
-### Local Development
+## Environment Variables
 
-**1. Backend Setup**
+### Backend (`backend/.env`)
+
+Copy `backend/.env.example` to `backend/.env` and fill in your values.
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `GROQ_API_KEY` | **Yes** | — | Groq API key for LLM inference |
+| `CORS_ORIGINS` | No | Netlify + localhost origins | Comma-separated allowed origins |
+| `PORT` | No | `8000` | Backend server port |
+| `EMBEDDING_MODEL` | No | `sentence-transformers/all-MiniLM-L6-v2` | Embedding model for FAISS |
+| `LLM_MODEL` | No | `llama-3.1-8b-instant` | Groq model name |
+| `LLM_TEMPERATURE` | No | `0.1` | LLM temperature (0 = deterministic) |
+| `CHUNK_SIZE` | No | `500` | Text chunk size in characters |
+| `CHUNK_OVERLAP` | No | `100` | Overlap between chunks |
+| `TOP_K_FINAL` | No | `5` | Number of chunks retrieved per query |
+
+### Frontend
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `VITE_API_BASE_URL` | Yes (production) | `http://localhost:8000` | Backend API URL |
+
+> **Note:** Set `VITE_API_BASE_URL` at build time for production. The app reads this variable in `frontend/src/App.jsx`.
+
+## Setup Instructions
+
+### 1. Backend
+
 ```bash
 cd backend
-python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
+python -m venv .venv
 
-# Copy environment template and add your API key
-cp .env.example .env
-# Edit .env and add your GROQ_API_KEY from https://console.groq.com
+# Windows
+.venv\Scripts\activate
+
+# macOS / Linux
+source .venv/bin/activate
 
 pip install -r requirements.txt
+cp .env.example .env   # Add your GROQ_API_KEY
 python main.py
 ```
 
-Backend runs on: `http://localhost:8000`
+Backend runs at `http://localhost:8000`.
 
-**2. Frontend Setup** (in new terminal)
+### 2. Frontend
+
 ```bash
 cd frontend
 npm install
+
+# Windows (PowerShell)
+$env:VITE_API_BASE_URL="http://localhost:8000"
+
+# macOS / Linux
+export VITE_API_BASE_URL=http://localhost:8000
+
 npm run dev
 ```
 
-Frontend runs on: `http://localhost:5173`
+Frontend runs at `http://localhost:5173`.
 
-**3. API Documentation**
-Open `http://localhost:8000/docs` in your browser.
+## Running the Project
 
-### Docker Deployment
+| Service | URL |
+|---------|-----|
+| Frontend (dev) | `http://localhost:5173` |
+| Backend API | `http://localhost:8000` |
+| API docs (Swagger) | `http://localhost:8000/docs` |
+
+### Quick test flow
+
+1. Start backend and frontend.
+2. Upload a PDF from the sidebar.
+3. Wait for processing to complete (chunk count shown in toast).
+4. Ask a question in the chat input.
+5. View the answer, expanded query, and source chunks.
+
+## API Documentation
+
+| Method | Endpoint | Description | Request Body |
+|--------|----------|-------------|--------------|
+| `POST` | `/upload` | Upload PDF, create session | `multipart/form-data` — field `file` (PDF) |
+| `POST` | `/ask` | Ask a question | `{"session_id": "...", "question": "..."}` |
+| `GET` | `/sessions` | List active sessions | — |
+| `DELETE` | `/session/{session_id}` | Delete a session | — |
+| `GET` | `/history/{session_id}` | Get chat history | — |
+| `GET` | `/` | Serve built frontend (if `frontend/dist` exists) | — |
+
+### Example: Upload
 
 ```bash
-# Build image
-docker build -t pdf-rag-chatbot .
-
-# Run container
-docker run -d \
-  --name chatbot \
-  -e GROQ_API_KEY=your_key_here \
-  -e ENVIRONMENT=production \
-  -p 8000:8000 \
-  pdf-rag-chatbot
-```
-
-**Using Docker Compose**
-```bash
-docker-compose up -d
-```
-
-## API Endpoints
-
-### Core Endpoints
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/health` | Health check for monitoring |
-| GET | `/ready` | Readiness check with session count |
-| POST | `/upload` | Upload PDF document |
-| POST | `/ask` | Ask question about uploaded PDF |
-| GET | `/history/{session_id}` | Get chat history |
-| GET | `/sessions` | List all active sessions |
-| DELETE | `/session/{session_id}` | Delete session |
-
-### Example Usage
-
-**Upload PDF**
-```bash
-curl -X POST "http://localhost:8000/upload" \
+curl -X POST http://localhost:8000/upload \
   -F "file=@document.pdf"
 ```
 
 Response:
+
 ```json
 {
-  "session_id": "abc12345",
+  "session_id": "a1b2c3d4",
   "filename": "document.pdf",
   "total_chunks": 42,
-  "total_pages": 10
+  "total_pages": 10,
+  "message": "PDF processed via LangChain + LangGraph! Created 42 chunks."
 }
 ```
 
-**Ask Question**
+### Example: Ask
+
 ```bash
-curl -X POST "http://localhost:8000/ask" \
+curl -X POST http://localhost:8000/ask \
   -H "Content-Type: application/json" \
-  -d '{
-    "session_id": "abc12345",
-    "question": "What is the main topic?"
-  }'
+  -d '{"session_id": "a1b2c3d4", "question": "What is the main topic?"}'
 ```
 
-## Project Structure
+Response:
 
-```
-.
-├── backend/
-│   ├── main.py              # FastAPI application
-│   ├── rag_engine.py        # RAG pipeline implementation
-│   ├── requirements.txt     # Python dependencies
-│   ├── .env.example         # Environment template
-│   └── runtime.txt          # Python version
-│
-├── frontend/
-│   ├── src/
-│   │   ├── App.jsx          # Main React component
-│   │   ├── main.jsx         # Entry point
-│   │   └── App.css          # Styles
-│   ├── package.json         # Node dependencies
-│   ├── vite.config.js       # Vite configuration
-│   └── .env.example         # Frontend env template
-│
-├── Dockerfile               # Multi-stage Docker build
-├── docker-compose.yml       # Docker Compose setup
-├── netlify.toml            # Netlify configuration
-└── PRODUCTION_DEPLOYMENT.md # Deployment guide
+```json
+{
+  "answer": "...",
+  "source_chunks": [{"text": "...", "score": "N/A", "source": "EnsembleRetriever", "chunk_index": 0}],
+  "expanded_query": "alternative phrasing 1 | alternative phrasing 2",
+  "session_id": "a1b2c3d4",
+  "graph_metadata": {}
+}
 ```
 
-## Configuration
+## Database Design
 
-### Environment Variables
+This project does **not** use a persistent database. All state is stored in an in-memory Python dictionary (`sessions` in `rag_engine.py`):
 
-**Backend (.env)**
-```env
-# Required
-GROQ_API_KEY=your_key_here
-
-# Optional
-ENVIRONMENT=production              # development or production
-CORS_ORIGINS=https://yourdomain.com # Comma-separated allowed origins
-PORT=8000                          # Server port
-CHUNK_SIZE=500                     # PDF chunk size
-LLM_TEMPERATURE=0.1                # LLM temperature (0-1)
+```
+sessions[session_id] = {
+  filename, chunks, retriever, chat_history,
+  created_at, total_chunks, total_pages
+}
 ```
 
-See [backend/.env.example](backend/.env.example) for all options.
+| Property | Implication |
+|----------|-------------|
+| No persistence | Data is lost on server restart |
+| Single-process | Use 1 Gunicorn worker; multiple workers split session state |
+| No user isolation | Any client with a `session_id` can access that session |
 
-**Frontend (.env)**
-```env
-VITE_API_URL=http://localhost:8000  # Backend API URL
-```
+For production persistence, consider PostgreSQL (metadata + history) and a vector store (Pinecone, pgvector, or Weaviate).
 
-## Rate Limiting
+## Deployment Instructions
 
-- **Upload endpoint**: 5 requests per minute per IP
-- **Ask endpoint**: 10 requests per minute per IP
-- **Max file size**: 50MB
+### Backend — Render
 
-## Performance Optimizations
+1. Connect your GitHub repository to Render.
+2. Use `backend/render.yaml` or configure manually:
+   - **Build command:** `bash render_build.sh`
+   - **Start command:** `gunicorn -w 1 -k uvicorn.workers.UvicornWorker backend.main:app --timeout 300`
+3. Set environment variables:
+   - `GROQ_API_KEY` (required)
+   - `CORS_ORIGINS` — include your Netlify frontend URL
+4. Deploy.
 
-- ✅ Lazy loading of ML models
-- ✅ Vite + React 19 for fast frontend
-- ✅ Session-based caching
-- ✅ Efficient PDF text extraction
-- ✅ Hybrid search (BM25 + semantic)
-- ✅ Minified production builds
+### Frontend — Netlify
 
-## Deployment
+1. Base directory: `frontend`
+2. Build command: `npm ci && npm run build`
+3. Publish directory: `dist`
+4. Set build environment variable:
+   - `VITE_API_BASE_URL=https://your-render-backend.onrender.com`
 
-### Render.com
-```bash
-git push origin main  # Automatically deploys
-```
-Configure in Render dashboard:
-- Set `ENVIRONMENT=production`
-- Add `GROQ_API_KEY` secret
-- Set `CORS_ORIGINS` to your domain
+See [PRODUCTION_DEPLOYMENT.md](PRODUCTION_DEPLOYMENT.md) for additional deployment notes.
 
-### Railway.app
-Push to GitHub, configure env vars in Railway dashboard.
+## Screenshots
 
-### Hugging Face Spaces
-Create Docker Space, connect GitHub repo.
+_Add screenshots here:_
 
-### Docker
-Build and run on any cloud provider (AWS, DigitalOcean, etc.).
+- Welcome screen with feature cards
+- PDF upload and processing
+- Chat interface with answer and source chunks
+- Session sidebar with multiple documents
 
-See [PRODUCTION_DEPLOYMENT.md](PRODUCTION_DEPLOYMENT.md) for detailed deployment guide.
+## Challenges Faced
 
-## Health Monitoring
-
-Check service health:
-```bash
-# Basic health
-curl http://localhost:8000/health
-
-# Detailed readiness
-curl http://localhost:8000/ready
-
-# Check logs (Docker)
-docker logs chatbot -f
-```
-
-## Troubleshooting
-
-**CORS errors?**
-- Verify `CORS_ORIGINS` includes your frontend URL
-- Restart backend after changing settings
-
-**API key issues?**
-- Check `GROQ_API_KEY` is set in `.env`
-- Verify key from https://console.groq.com
-
-**PDF upload fails?**
-- File size max 50MB
-- Ensure valid PDF format
-
-**Out of memory?**
-- Clear old sessions: `DELETE /session/{id}`
-- Reduce `CHUNK_SIZE` for large PDFs
-
-## Development
-
-### Running Tests
-```bash
-cd backend
-pytest
-```
-
-### Code Formatting
-```bash
-# Backend
-black backend/
-pylint backend/
-
-# Frontend
-npm run lint
-```
-
-### Building for Production
-```bash
-# Frontend
-cd frontend
-npm run build
-
-# Docker
-docker build -t pdf-rag-chatbot:latest .
-```
-
-## Security Best Practices
-
-⚠️ **Important**
-- ✅ Never commit `.env` with real API keys
-- ✅ Use `ENVIRONMENT=production` in production
-- ✅ Enable HTTPS for all deployments
-- ✅ Keep API keys in environment variables only
-- ✅ Regularly monitor API logs
-- ✅ Use strong CORS origins
-
-## Technologies
-
-**Backend**
-- FastAPI - Modern Python web framework
-- LangChain - LLM framework and tools
-- FAISS - Semantic search indexing
-- BM25 - Keyword search
-- Groq API - Fast LLM inference
-- PyPDF2 - PDF processing
-
-**Frontend**
-- React 19 - UI library
-- Vite - Build tool
-- Lucide React - Icons
-- Axios - HTTP client
-
-**Deployment**
-- Docker - Containerization
-- Netlify - Frontend hosting
-- Render/Railway - Backend hosting
-
-## License
-
-MIT
-
-## Support
-
-For issues or questions:
-1. Check [PRODUCTION_DEPLOYMENT.md](PRODUCTION_DEPLOYMENT.md)
-2. Review API docs: `http://localhost:8000/docs`
-3. Check backend logs: `docker logs chatbot`
+- **Chunk size tuning** — balancing retrieval precision vs. LLM context window limits
+- **Hybrid retrieval** — combining BM25 and FAISS results without true rank fusion
+- **Cold-start latency** — ML dependencies (embeddings, FAISS) load lazily on first request
+- **In-memory sessions** — simple for demos but limits horizontal scaling and persistence
+- **Free-tier hosting** — memory and timeout constraints on Render's free plan
 
 ## Future Enhancements
 
-- [ ] User authentication
-- [ ] Database for persistent storage
-- [ ] Redis caching
-- [ ] Multiple LLM providers
-- [ ] Advanced analytics
-- [ ] Feedback system
-- [ ] Document management
-- [ ] Conversation sharing
+- [ ] Persistent storage (PostgreSQL + vector database)
+- [ ] Authentication (Clerk dependency is present but not yet integrated)
+- [ ] Rate limiting and health check endpoints
+- [ ] Streaming LLM responses (SSE / WebSocket)
+- [ ] OCR support for scanned PDFs
+- [ ] True Reciprocal Rank Fusion for retrieval scoring
+- [ ] Session TTL and automatic cleanup
+- [ ] File size limits and upload validation
 
----
+## Troubleshooting
 
-**Built with ❤️ using FastAPI, React, and LangChain**
+| Issue | Solution |
+|-------|----------|
+| `/ask` returns error | Verify `GROQ_API_KEY` is set in `backend/.env` |
+| CORS errors in browser | Add your frontend URL to `CORS_ORIGINS` and restart backend |
+| Frontend can't reach API | Confirm `VITE_API_BASE_URL` matches backend URL (default port `8000`) |
+| "Session not found" | Session was deleted or server restarted (in-memory state lost) |
+| Slow first request | Expected — embedding model loads on first upload/ask |
+
+## License
+
+MIT — or specify your preferred license.
